@@ -36,6 +36,7 @@
 - [Notificación por correo al guardia](#-notificación-por-correo-al-guardia)
 - [Credenciales de prueba](#-credenciales-de-prueba)
 - [Arquitectura MVC](#-arquitectura-mvc)
+- [Patrones de diseño](#-patrones-de-diseño)
 - [Seguridad](#-seguridad)
 - [Rutas de la aplicación](#️-rutas-de-la-aplicación)
 - [Flujo de trabajo en Git](#-flujo-de-trabajo-en-git)
@@ -303,7 +304,9 @@ Cuando un residente autoriza una visita (`MisVisitas/Autorizar`), la aplicación
 | Pieza | Responsabilidad |
 |---|---|
 | `Services/CorreoOptions.cs` | Configuración de la sección `Correo` (host, puerto, cuenta y contraseña de aplicación) |
-| `Services/NotificacionCorreoService.cs` | Arma el mensaje (HTML + texto) y lo envía con **MailKit** por SMTP/STARTTLS |
+| `Services/NotificacionCorreoService.cs` | Arma el mensaje (asunto, HTML y texto) y lo entrega a `IEnviadorCorreo` |
+| `Services/IEnviadorCorreo.cs` | Interfaz para enviar un correo, sin dependencias de MailKit (patrón Adapter) |
+| `Services/MailKitAdapter.cs` | Envía el correo con **MailKit** por SMTP/STARTTLS; única clase que conoce la librería |
 | `MisVisitasController.Autorizar` | Después de guardar la visita, busca los correos de los guardias y llama al servicio |
 
 **Configurar la cuenta de Gmail que envía:**
@@ -363,7 +366,9 @@ Condominio360/
     │   ├── ValidadorPlaca.cs         # Placas vehiculares ecuatorianas
     │   ├── ValidadorSesion.cs        # Revalida la cookie (usuario activo, rol y vínculo)
     │   ├── CorreoOptions.cs          # Configuración SMTP (sección "Correo")
-    │   └── NotificacionCorreoService.cs # Correo al guardia cuando se autoriza una visita (MailKit)
+    │   ├── NotificacionCorreoService.cs # Arma el correo al guardia cuando se autoriza una visita
+    │   ├── IEnviadorCorreo.cs        # Adapter: interfaz objetivo para enviar correos
+    │   └── MailKitAdapter.cs         # Adapter: traduce el envío a la librería MailKit
     ├── Data/
     │   ├── AppDbContext.cs           # Mapeo a tablas snake_case de PostgreSQL
     │   └── DbSeeder.cs               # Roles, admin y configuración mínima
@@ -386,6 +391,37 @@ Condominio360/
 **Responsabilidades:** el **controlador** recibe la petición y valida la entrada; el **servicio** (`CobranzaService`) aplica las reglas del negocio; el **modelo** (`Cuota`) calcula recargo, saldo y estado; `AppDbContext` guarda en PostgreSQL; la **vista** Razor muestra el resultado.
 
 **Flujo de verificación de un pago:** `GET /Pagos/Verificar/37` → `PagosController` pide a `CobranzaService` la vista previa → el servicio usa las reglas de `Cuota` (recargo, saldo, estado) → la **Vista** muestra la distribución y el cambio de clasificación → `POST` aplica el pago: crea las `aplicaciones_pago`, actualiza las cuotas y marca el pago como verificado en una sola transacción.
+
+## 🧩 Patrones de diseño
+
+El proyecto aplica cuatro patrones del catálogo GoF ([Refactoring Guru](https://refactoring.guru/es/design-patterns/catalog)):
+
+| Patrón | Tipo | Dónde | Para qué |
+|---|---|---|---|
+| **Prototype** | Creacional | `Models/Cuota.cs` → `Clonar()` | `CobranzaService.CalcularDistribucion` clona las cuotas para **simular** un pago (vista previa) sin modificar las cuotas reales |
+| **Singleton** | Creacional | `Program.cs` → `AddSingleton` | `ComprobanteService`, `MailKitAdapter` y `NotificacionCorreoService` no guardan estado: toda la aplicación comparte **una sola instancia** |
+| **Facade** | Estructural | `Services/CobranzaService.cs` | Punto de entrada único al subsistema de cobranza (cuotas, saldo, distribución de pagos, morosidad); los controladores no conocen sus detalles |
+| **Adapter** | Estructural | `Services/IEnviadorCorreo.cs` + `Services/MailKitAdapter.cs` | Adapta la API de la librería externa MailKit a una interfaz simple de la aplicación |
+
+### Singleton
+
+En ASP.NET Core el Singleton lo gestiona el **contenedor de inyección de dependencias**: `AddSingleton` crea la instancia la primera vez que se pide y entrega siempre la misma. Es la forma recomendada en lugar del Singleton clásico (constructor privado + propiedad `static Instance`), porque la clase se sigue pudiendo inyectar y probar.
+
+| Ciclo de vida | Servicios | Motivo |
+|---|---|---|
+| `AddSingleton` | `ComprobanteService`, `IEnviadorCorreo` → `MailKitAdapter`, `NotificacionCorreoService` | No guardan datos entre solicitudes ni usan la base de datos |
+| `AddScoped` | `CobranzaService`, `ReglasPago`, `ReservasService` | Dependen de `AppDbContext`, que es uno por solicitud: un Singleton no puede depender de un Scoped |
+
+### Adapter
+
+`NotificacionCorreoService` decide **qué** se envía (guardias, asunto, contenido) y llama a `IEnviadorCorreo.EnviarAsync(destinatarios, asunto, html, texto)`. `MailKitAdapter` traduce esa llamada a la API de MailKit: `MailboxAddress`, `MimeMessage`, `SmtpClient.ConnectAsync/AuthenticateAsync/SendAsync`.
+
+```
+Cliente                       Target                  Adapter                Adaptee
+NotificacionCorreoService ──▶ IEnviadorCorreo ◀────── MailKitAdapter ──────▶ MailKit (SMTP de Gmail)
+```
+
+Para cambiar de proveedor (por ejemplo SendGrid por API HTTP) basta con crear un `SendGridAdapter : IEnviadorCorreo` y registrarlo en `Program.cs`; `NotificacionCorreoService` y `MisVisitasController` no cambian.
 
 ## 🔒 Seguridad
 
