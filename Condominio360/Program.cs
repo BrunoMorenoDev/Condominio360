@@ -34,15 +34,24 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(cadenaConexion));
 
 // ---------- Servicios del Core ----------
+// Scoped (una instancia por solicitud): usan AppDbContext, que también es Scoped.
 builder.Services.AddScoped<CobranzaService>();
 builder.Services.AddScoped<ReglasPago>();
-builder.Services.AddScoped<ComprobanteService>();
 builder.Services.AddScoped<ReservasService>();
+
+// ---------- Patrón Singleton ----------
+// Servicios SIN estado (no guardan datos entre solicitudes ni usan AppDbContext):
+// el contenedor de dependencias crea UNA sola instancia y la comparte en toda la aplicación.
+// CobranzaService, ReglasPago y ReservasService NO pueden ser Singleton porque dependen de AppDbContext.
+builder.Services.AddSingleton<ComprobanteService>();
 
 // ---------- Notificaciones por correo (MailKit + SMTP de Gmail) ----------
 // Credenciales en appsettings.Local.json o en variables de entorno de Azure (Correo__Usuario, Correo__Password).
 builder.Services.Configure<CorreoOptions>(builder.Configuration.GetSection(CorreoOptions.Seccion));
-builder.Services.AddScoped<NotificacionCorreoService>();
+// Patrón Adapter: la aplicación usa IEnviadorCorreo; MailKitAdapter traduce el envío a la librería MailKit.
+// Patrón Singleton: ninguno guarda estado (el adaptador crea un SmtpClient nuevo en cada envío).
+builder.Services.AddSingleton<IEnviadorCorreo, MailKitAdapter>();
+builder.Services.AddSingleton<NotificacionCorreoService>();
 
 // ---------- Hash de contraseñas (PBKDF2 de ASP.NET Core Identity) ----------
 builder.Services.AddScoped<IPasswordHasher<Usuario>, PasswordHasher<Usuario>>();

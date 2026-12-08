@@ -1,27 +1,25 @@
 using System.Net;
 using Condominio360.Models;
-using MailKit.Net.Smtp;
-using MailKit.Security;
-using Microsoft.Extensions.Options;
-using MimeKit;
 
 namespace Condominio360.Services;
 
 /// <summary>
-/// Envía notificaciones por correo electrónico con MailKit a través del SMTP de Gmail.
+/// Notificaciones de Condominio360 por correo electrónico.
+/// Esta clase solo decide QUÉ se envía (destinatarios, asunto y contenido); el CÓMO lo resuelve
+/// <see cref="IEnviadorCorreo"/>. No conoce MailKit: el adaptador <see cref="MailKitAdapter"/>
+/// traduce el envío a la librería (patrón Adapter).
 /// Un fallo en el envío se registra en el log, pero nunca impide la operación principal
 /// (la visita queda registrada aunque el correo no salga).
+/// Patrón Singleton: no guarda estado, así que se registra con AddSingleton (una sola instancia).
 /// </summary>
 public class NotificacionCorreoService
 {
-    private const int TiempoEsperaMs = 15000;   // evita que la petición quede colgada si Gmail no responde
-
-    private readonly CorreoOptions _opciones;
+    private readonly IEnviadorCorreo _enviador;
     private readonly ILogger<NotificacionCorreoService> _logger;
 
-    public NotificacionCorreoService(IOptions<CorreoOptions> opciones, ILogger<NotificacionCorreoService> logger)
+    public NotificacionCorreoService(IEnviadorCorreo enviador, ILogger<NotificacionCorreoService> logger)
     {
-        _opciones = opciones.Value;
+        _enviador = enviador;
         _logger = logger;
     }
 
@@ -32,61 +30,18 @@ public class NotificacionCorreoService
     public async Task<int> NotificarVisitaAutorizadaAsync(
         Visita visita, string unidad, string residente, IEnumerable<string> correosGuardias, string? enlaceGarita)
     {
-        if (!_opciones.EstaConfigurado)
-        {
-            _logger.LogWarning("Correo no configurado (sección '{Seccion}'): no se notificó la visita {Id}.",
-                CorreoOptions.Seccion, visita.Id);
-            return 0;
-        }
+        var asunto = $"Nueva visita: {visita.NombreVisitante} · Unidad {unidad} · {visita.FechaEsperada:dd/MM/yyyy}";
+        var (html, texto) = CrearCuerpo(visita, unidad, residente, enlaceGarita);
 
-        // Solo direcciones válidas y sin repetir
-        var destinatarios = new List<MailboxAddress>();
-        foreach (var correo in correosGuardias.Select(c => c?.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            if (!string.IsNullOrWhiteSpace(correo) && MailboxAddress.TryParse(correo, out var direccion))
-                destinatarios.Add(direccion);
-        }
-
-        if (destinatarios.Count == 0)
-        {
-            _logger.LogWarning("No hay guardias activos con correo válido: no se notificó la visita {Id}.", visita.Id);
-            return 0;
-        }
-
-        var mensaje = new MimeMessage();
-        mensaje.From.Add(new MailboxAddress(_opciones.NombreRemitente, _opciones.Usuario));
-        mensaje.To.Add(new MailboxAddress(_opciones.NombreRemitente, _opciones.Usuario)); // copia para el sistema
-        mensaje.Bcc.AddRange(destinatarios);                                                // guardias en copia oculta
-        mensaje.Subject = $"Nueva visita: {visita.NombreVisitante} · Unidad {unidad} · {visita.FechaEsperada:dd/MM/yyyy}";
-        mensaje.Body = CrearCuerpo(visita, unidad, residente, enlaceGarita).ToMessageBody();
-
-        using var smtp = new SmtpClient
-        {
-            Timeout = TiempoEsperaMs,
-            // En macOS la consulta de revocación (CRL/OCSP) falla con "incomplete certificate revocation check".
-            // El certificado se sigue validando (cadena de confianza, vigencia y nombre del servidor).
-            CheckCertificateRevocation = false
-        };
-        try
-        {
-            var seguridad = _opciones.Puerto == 465 ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTls;
-            await smtp.ConnectAsync(_opciones.Host, _opciones.Puerto, seguridad);
-            // Gmail muestra la contraseña de aplicación con espacios: se quitan antes de autenticar
-            await smtp.AuthenticateAsync(_opciones.Usuario, _opciones.Password.Replace(" ", string.Empty));
-            await smtp.SendAsync(mensaje);
-            await smtp.DisconnectAsync(true);
-
-            _logger.LogInformation("Visita {Id} notificada por correo a {Total} guardia(s).", visita.Id, destinatarios.Count);
-            return destinatarios.Count;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "No se pudo enviar el correo de la visita {Id}.", visita.Id);
-            return 0;
-        }
+        var notificados = await _enviador.EnviarAsync(correosGuardias, asunto, html, texto);
+        if (notificados > 0)
+            _logger.LogInformation("Visita {Id} notificada por correo a {Total} guardia(s).", visita.Id, notificados);
+        else
+            _logger.LogWarning("La visita {Id} no se notificó por correo (ver el mensaje anterior del log).", visita.Id);
+        return notificados;
     }
 
-    private static BodyBuilder CrearCuerpo(Visita visita, string unidad, string residente, string? enlaceGarita)
+    private static (string Html, string Texto) CrearCuerpo(Visita visita, string unidad, string residente, string? enlaceGarita)
     {
         var placa = string.IsNullOrWhiteSpace(visita.PlacaVehiculo) ? "Sin vehículo" : visita.PlacaVehiculo;
         var fecha = visita.FechaEsperada.ToString("dd/MM/yyyy");
@@ -126,6 +81,6 @@ public class NotificacionCorreoService
             {(string.IsNullOrWhiteSpace(enlaceGarita) ? string.Empty : $"\nGarita: {enlaceGarita}")}
             """;
 
-        return new BodyBuilder { HtmlBody = html, TextBody = texto };
+        return (html, texto);
     }
 }

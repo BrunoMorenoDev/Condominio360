@@ -4,6 +4,7 @@ namespace Condominio360.Services;
 /// Almacenamiento de los comprobantes de pago. Lo usan la administración (registro de pagos)
 /// y los residentes (reporte de pagos). Los archivos se guardan FUERA de wwwroot:
 /// solo se descargan a través de una acción que verifica la sesión y el dueño del pago.
+/// Patrón Singleton: no guarda estado, así que se registra con AddSingleton (una sola instancia).
 /// </summary>
 public class ComprobanteService
 {
