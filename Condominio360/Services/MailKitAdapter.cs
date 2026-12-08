@@ -16,6 +16,9 @@ namespace Condominio360.Services;
 ///   Target   → IEnviadorCorreo           (lo que la aplicación espera)
 ///   Adapter  → MailKitAdapter            (esta clase: traduce las llamadas)
 ///   Adaptee  → MailKit                   (la librería con una API distinta)
+///
+/// Patrón Singleton: no guarda estado (crea un SmtpClient nuevo en cada envío), así que se
+/// registra con AddSingleton y toda la aplicación comparte una sola instancia.
 /// </summary>
 public class MailKitAdapter : IEnviadorCorreo
 {

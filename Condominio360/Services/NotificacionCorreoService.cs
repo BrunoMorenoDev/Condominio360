@@ -10,6 +10,7 @@ namespace Condominio360.Services;
 /// traduce el envío a la librería (patrón Adapter).
 /// Un fallo en el envío se registra en el log, pero nunca impide la operación principal
 /// (la visita queda registrada aunque el correo no salga).
+/// Patrón Singleton: no guarda estado, así que se registra con AddSingleton (una sola instancia).
 /// </summary>
 public class NotificacionCorreoService
 {
